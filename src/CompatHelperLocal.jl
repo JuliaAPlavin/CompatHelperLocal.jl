@@ -130,20 +130,14 @@ end
 generate_compat_dict(projectfile::String) = generate_compat_dict(gather_compats(projectfile))
 
 """
-    check(pkg_dir::String; quiet=false, checktest=nothing)
+    check(pkg_dir::String; quiet=false)
 
 Check [compat] entries for package in `pkg_dir`.
 Checks both main Project.toml and test/Project.toml (if present).
 For test dependencies, only recommends compats for packages not in main Project.toml.
 Reports issues and returns whether checks pass.
-
-Note: The `checktest` parameter is deprecated and ignored.
 """
-function check(pkg_dir::String; quiet=false, checktest=nothing)
-    if checktest !== nothing
-        @warn "checktest parameter is deprecated and ignored. @check now always checks both main and test Project.toml files." maxlog=1
-    end
-
+function check(pkg_dir::String; quiet=false)
     all_ok = true
 
     # First, process main project
@@ -211,107 +205,6 @@ macro check(args...)
         dir = dirname(dir)
     end
     :(check($dir; $(esc.(args)...)))
-end
-
-
-
-function get_compats_combinations(project_file; only_resolveable=false)
-    compats = gather_compats(project_file)
-    compats = filter(c -> c.name != "julia" && !c.is_stdlib, compats)
-    @assert all(c -> !isempty(c.versions), compats)
-    map(Iterators.product(compats, [identity, reverse])) do (c, f)
-        cvers = CompatStates.compatible_versions(c)
-        for ver in cvers |> sort |> f
-            comp = Dict(c.name => "=$(Base.thispatch(ver))")
-            if !only_resolveable || can_resolve(dirname(project_file), comp)
-                return comp
-            end
-        end
-    end
-end
-
-function get_all_compats_combinations(project_file, depnames::Union{Vector{String},Nothing}=nothing)
-    compats = gather_compats(project_file)
-    compats = filter(c -> c.name != "julia" && !c.is_stdlib, compats)
-    @assert all(c -> !isempty(c.versions), compats)
-    if !isnothing(depnames)
-        compats = filter(c -> c.name ∈ depnames, compats)
-    end
-    mapreduce(vcat, compats) do c
-        cvers = CompatStates.compatible_versions(c) |> sort
-        map(cvers) do ver
-            ver = ver |> Base.thispatch
-            Dict(c.name => "=$(ver)")
-        end
-    end
-end
-
-function compats_combinations_to_gha_string(compats)
-    "::set-output name=matrix::{\"compats\": [ $(join(["\"$(replace(repr(c), "\"" => "\\\""))\"" for c in compats], ", ")) ]}"
-end
-
-function copy_project_change_compat(orig_proj_dir, new_proj_dir, compat::Dict)
-    @info "Copying project files $orig_proj_dir => $new_proj_dir"
-    cp(orig_proj_dir, new_proj_dir, force=true)
-    chmod(new_proj_dir, 0o777, recursive=true)  # github actions fail with permission error otherwise
-    for p in ["Manifest.toml", "test/Manifest.toml"]
-        rm(joinpath(new_proj_dir, p), force=true)
-    end
-    project_file = joinpath(new_proj_dir, "Project.toml")
-    @info "Modifying compat in $project_file"
-    proj = Pkg.Types.read_project(project_file)
-    for (name, spec) in compat
-        Pkg.Operations.set_compat(proj, name, spec)
-    end
-    Pkg.Types.write_project(proj, project_file)
-end
-
-function can_resolve(proj_dir, compat; new_dir=mktempdir())
-    prev_env = basename(Base.active_project())
-    copy_project_change_compat(proj_dir, new_dir, compat)
-    Pkg.activate(new_dir)
-    try
-        Pkg.resolve()
-        return true
-    catch exc
-        return false
-    finally
-        Pkg.activate(prev_env)
-    end
-end
-
-test_compats_combinations(m::Module, args...; kwargs...) = test_compats_combinations(pathof(m) |> dirname |> dirname, args...; kwargs...)
-function test_compats_combinations(
-        proj_dir::AbstractString,
-        new_compats=get_compats_combinations(joinpath(proj_dir, "Project.toml"); only_resolveable=true);
-        throw=true
-    )
-    prev_env = basename(Base.active_project())
-    try
-        @info "Going to test with modified [compat]s" length(new_compats)
-        map(new_compats) do compat
-            new_dir = mktempdir()
-            @info "Testing with modified [compat]" compat dir=new_dir
-            copy_project_change_compat(proj_dir, new_dir, compat)
-            Pkg.activate(new_dir)
-            try
-                Pkg.resolve()
-            catch exc
-                throw && rethrow()
-                return (;compat, msg="couldn't resolve", exc)
-            end
-            try
-                Pkg.test()
-            catch exc
-                throw && rethrow()
-                return (;compat, msg="tests failed", exc)
-            end
-            return (compat, msg="ok", exc=nothing)
-        end
-    finally
-        @info "Restoring previous environment" prev_env
-        Pkg.activate(prev_env)
-    end
 end
 
 end

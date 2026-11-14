@@ -4,16 +4,6 @@ import CompatHelperLocal as CHL
 
 @time CHL.@check()
 
-# Test deprecated checktest parameter
-@testset "checktest deprecation" begin
-    # Should show deprecation warning but still work
-    @test_logs (:warn, r"checktest parameter is deprecated") match_mode=:any CHL.@check(checktest=true, quiet=true)
-    @test_logs (:warn, r"checktest parameter is deprecated") match_mode=:any CHL.@check(checktest=false, quiet=true)
-    # Verify the function still works with old parameter
-    @test CHL.check(pwd(), checktest=true, quiet=true) isa Bool
-    @test CHL.check(pwd(), checktest=false, quiet=true) isa Bool
-end
-
 @testset begin
     @test CHL.CompatStates.generate_new_compat(v"1.2.3"; include_patch=true) == "1.2.3"
     @test CHL.CompatStates.generate_new_compat(v"0.0.3"; include_patch=true) == "0.0.3"
