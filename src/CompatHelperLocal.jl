@@ -1,182 +1,142 @@
 module CompatHelperLocal
 import Pkg
+import TOML
+using Base: UUID
 
 # update to latest Julia LTS whenever one comes out:
-const JULIA_VERSION_SUGGESTED = v"1.10"
+const JULIA_COMPAT_SUGGESTED = "1.10"
+# stdlibs are suggested "1", except those with non-1.x versions in Julia LTS;
+# _jll stdlibs get no suggestion at all
+const STDLIB_COMPAT_SUGGESTED = Dict("SHA" => "0.7, 1", "LibCURL" => "0.6, 1")
 
-function get_versions_in_repository(pkg_name::String, is_stdlib::Bool)
-    # for Julia and stdlibs, always recommend the fixed Julia version
-    if pkg_name == "julia" || is_stdlib
-        return [JULIA_VERSION_SUGGESTED]
-    end
-    return mapreduce(vcat, Pkg.Registry.reachable_registries()) do reg
-        pkgs = filter(((uuid, pkg),) -> pkg.name == pkg_name, reg.pkgs)
-        if isempty(pkgs)
-            return []
-        else
-            uuid, pkg = only(pkgs)
-            info = if applicable(Pkg.Registry.registry_info, reg, pkg)
-                Pkg.Registry.registry_info(reg, pkg)
-            else
-                Pkg.Registry.registry_info(pkg)
-            end
-            return collect(keys(info.version_info))
-        end
-    end
-end
-
-get_compat_full(proj, name) = (val=Pkg.Operations.get_compat(proj, name), str=Pkg.Operations.get_compat_str(proj, name))
-
-module CompatStates
-abstract type State end
-
-Base.@kwdef struct PackageNotFound <: State
+"""
+A single `[deps]`/`[weakdeps]` entry (or `julia`) of a project, together with its `[compat]` and the latest registered version.
+`kind` is `:julia`, `:stdlib`, or `:package`. `latest` is `nothing` for julia, stdlibs, and packages not found in registries.
+"""
+struct DepCompat
     name::String
-    compat
-    is_stdlib::Bool = false
+    kind::Symbol
+    compat::Union{String, Nothing}
+    latest::Union{VersionNumber, Nothing}
 end
 
-Base.@kwdef struct Missing <: State
-    name::String
-    compat
-    versions::Vector{VersionNumber}
-    is_stdlib::Bool = false
-end
+# Pkg in Julia 1.10 has registry_info(entry), newer versions have registry_info(reg, entry)
+registry_info(reg, entry) = applicable(Pkg.Registry.registry_info, reg, entry) ? Pkg.Registry.registry_info(reg, entry) : Pkg.Registry.registry_info(entry)
 
-Base.@kwdef struct Uptodate <: State
-    name::String
-    compat
-    versions::Vector{VersionNumber}
-    is_stdlib::Bool = false
-end
-
-Base.@kwdef struct Outdated <: State
-    name::String
-    compat
-    versions::Vector{VersionNumber}
-    is_stdlib::Bool = false
-end
-
-is_ok(::Uptodate) = true
-is_ok(::Union{Missing, Outdated, PackageNotFound}) = false
-
-all_versions(c::Union{Missing, Uptodate, Outdated}) = c.versions
-compatible_versions(c::Union{Missing, Uptodate, Outdated}) = filter(∈(c.compat.val), c.versions)
-
-generate_new_compat(v::VersionNumber; include_patch::Bool)::String = include_patch ? string(Base.thispatch(v)) : "$(v.major).$(v.minor)" 
-
-generate_compat_str(c::Missing) = generate_new_compat(maximum(c.versions); include_patch=c.name != "julia" && !c.is_stdlib)
-generate_compat_str(c::Outdated) = "$(c.compat.str), $(generate_new_compat(maximum(c.versions); include_patch=c.name != "julia" && !c.is_stdlib))"
-generate_compat_str(c::Uptodate) = c.compat.str
-generate_compat_str(c::PackageNotFound) = c.compat.str
-
-info_message_args(c::CompatStates.PackageNotFound) = ("package in [deps] but not found in registries", (;c.name))
-info_message_args(c::CompatStates.Missing) = ("[compat] missing", (;c.name))
-info_message_args(c::CompatStates.Outdated) = ("[compat] outdated", (;c.name, c.compat, latest=maximum(c.versions)))
-end
-import .CompatStates: is_ok, generate_compat_str, info_message_args
-
-
-function gather_compats(project_file)
-    project = Pkg.Types.read_project(project_file)
-    return map([collect(project.deps); collect(project.weakdeps); [("julia", nothing)]]) do (name, uuid)
-        is_stdlib = uuid !== nothing && Pkg.Types.is_stdlib(uuid)
-        compat = get_compat_full(project, name)
-        versions = get_versions_in_repository(name, is_stdlib)
-        isempty(versions) && return CompatStates.PackageNotFound(; name, compat, is_stdlib)
-        return if compat.str === nothing
-            CompatStates.Missing(; name, compat, versions, is_stdlib)
-        elseif maximum(versions) ∈ compat.val
-            CompatStates.Uptodate(; name, compat, versions, is_stdlib)
-        else
-            CompatStates.Outdated(; name, compat, versions, is_stdlib)
-        end
+function latest_registered_version(uuid::UUID)
+    versions = mapreduce(vcat, Pkg.Registry.reachable_registries(); init=VersionNumber[]) do reg
+        entry = get(reg, uuid, nothing)
+        isnothing(entry) && return VersionNumber[]
+        return [v for (v, vinfo) in registry_info(reg, entry).version_info if !vinfo.yanked]
     end
+    return isempty(versions) ? nothing : maximum(versions)
 end
 
-function generate_compat_issues(dep_compats::Vector{<:CompatStates.State})
-    dcs = sort(filter(!is_ok, dep_compats), by=c -> (string(typeof(c)), c.name))
-    map(info_message_args, dcs)
+const PROJECT_FILE_NAMES = ("JuliaProject.toml", "Project.toml")
+function project_file(dir)
+    i = findfirst(n -> isfile(joinpath(dir, n)), PROJECT_FILE_NAMES)
+    return isnothing(i) ? nothing : joinpath(dir, PROJECT_FILE_NAMES[i])
 end
 
-function generate_compat_block(dep_compats::Vector{<:CompatStates.State})
-    lines = ["[compat]"]
-    for c in sort(dep_compats, by=c -> c.name == "julia" ? "я" : c.name)  # put julia latest in the list
-        compat_str = generate_compat_str(c)
-        compat_str === nothing || push!(lines, "$(c.name) = \"$(compat_str)\"")
+"""
+    project_compats(project_file) -> Vector{DepCompat}
+
+All `[deps]`, `[weakdeps]`, and `julia` entries of the project, sorted by name with `julia` last.
+"""
+function project_compats(project_file)
+    proj = TOML.parsefile(project_file)
+    compat = get(proj, "compat", Dict{String, Any}())
+    deps = [collect(get(proj, "deps", Dict{String, Any}())); collect(get(proj, "weakdeps", Dict{String, Any}()))]
+    entries = map(deps) do (name, uuid_str)
+        uuid = UUID(uuid_str)
+        is_stdlib = Pkg.Types.is_stdlib(uuid)
+        DepCompat(name, is_stdlib ? :stdlib : :package, get(compat, name, nothing), is_stdlib ? nothing : latest_registered_version(uuid))
     end
-    return join(lines, "\n") * "\n"
+    push!(entries, DepCompat("julia", :julia, get(compat, "julia", nothing), nothing))
+    return sort(entries, by=d -> (d.name == "julia", d.name))
 end
 
-function report_compat_issues(dep_compats::Vector{<:CompatStates.State})
-    for (msg, args) in generate_compat_issues(dep_compats)
+"""
+    status(d::DepCompat)
+
+One of `:ok`, `:missing`, `:outdated`, `:notfound`.
+For julia and stdlibs, any existing `[compat]` is considered ok.
+"""
+function status(d::DepCompat)
+    d.kind == :package && isnothing(d.latest) && return :notfound
+    isnothing(d.compat) && return :missing
+    d.kind == :package && d.latest ∉ Pkg.Versions.semver_spec(d.compat) && return :outdated
+    return :ok
+end
+
+new_compat(d::DepCompat) =
+    d.kind == :julia ? JULIA_COMPAT_SUGGESTED :
+    d.kind == :stdlib ? (endswith(d.name, "_jll") ? nothing : get(STDLIB_COMPAT_SUGGESTED, d.name, "1")) :
+    string(Base.thispatch(d.latest))
+
+"""
+    suggested_compat(d::DepCompat) -> Union{String, Nothing}
+
+Suggested `[compat]` value: the existing one if ok, otherwise a new or extended one. `nothing` if there is nothing to suggest.
+"""
+function suggested_compat(d::DepCompat)
+    s = status(d)
+    s == :missing && return new_compat(d)
+    s == :outdated && return "$(d.compat), $(new_compat(d))"
+    return d.compat
+end
+
+issue_message(d::DepCompat) = issue_message(d, Val(status(d)))
+issue_message(d, ::Val{:missing}) = ("[compat] missing", (; d.name))
+issue_message(d, ::Val{:outdated}) = ("[compat] outdated", (; d.name, d.compat, d.latest))
+issue_message(d, ::Val{:notfound}) = ("package in [deps] but not found in registries", (; d.name))
+
+const ISSUE_ORDER = (:missing, :outdated, :notfound)
+issues(entries) = sort(filter(d -> status(d) != :ok, entries), by=d -> (findfirst(==(status(d)), ISSUE_ORDER), d.name))
+
+function compat_block(entries)
+    lines = ["$(d.name) = \"$c\"" for d in entries for c in (suggested_compat(d),) if !isnothing(c)]
+    return join(["[compat]"; lines], "\n") * "\n"
+end
+
+function report(entries, project_file, title; quiet)
+    isempty(issues(entries)) && return true
+    quiet && return false
+    @warn title project=project_file
+    for d in issues(entries)
+        msg, args = issue_message(d)
         @info msg args...
     end
     println()
     println("Suggested content:")
-    println(generate_compat_block(dep_compats))
+    println(compat_block(entries))
     println()
+    return false
 end
-
-function generate_compat_dict(dep_compats::Vector{<:CompatStates.State})
-    dct = Dict()
-    for c in sort(dep_compats, by=c -> c.name == "julia" ? "я" : c.name)  # put julia latest in the list
-        compat_str = generate_compat_str(c)
-        compat_str === nothing && continue
-        dct[c.name] = compat_str
-    end
-    return dct
-end
-generate_compat_dict(projectfile::String) = generate_compat_dict(gather_compats(projectfile))
 
 """
-    check(pkg_dir::String; quiet=false)
+    check(pkg_dir::AbstractString; quiet=false)
 
 Check [compat] entries for package in `pkg_dir`.
 Checks both main Project.toml and test/Project.toml (if present).
 For test dependencies, only recommends compats for packages not in main Project.toml.
 Reports issues and returns whether checks pass.
 """
-function check(pkg_dir::String; quiet=false)
-    all_ok = true
-
-    # First, process main project
-    main_project_file = Pkg.Types.projectfile_path(pkg_dir, strict=true)
-    if isnothing(main_project_file)
+function check(pkg_dir::AbstractString; quiet=false)
+    main_file = project_file(pkg_dir)
+    if isnothing(main_file)
         @warn "No Project.toml found in $pkg_dir"
         return false
     end
+    main = project_compats(main_file)
+    main_ok = report(main, main_file, "Issues with project's [compat]"; quiet)
 
-    dep_compats = gather_compats(main_project_file)
-
-    if !all(is_ok, dep_compats)
-        all_ok = false
-        if !quiet
-            @warn "Issues with project's [compat]" project=main_project_file
-            report_compat_issues(dep_compats)
-        end
-    end
-
-    # Then, process test project (if it exists)
-    test_dir = joinpath(pkg_dir, "test")
-    test_project_file = Pkg.Types.projectfile_path(test_dir, strict=true)
-
-    if !isnothing(test_project_file)
-        all_test_compats = gather_compats(test_project_file)
-        # Filter to only test-exclusive dependencies
-        main_package_names = Set(c.name for c in dep_compats)
-        dep_compats = filter(c -> !(c.name in main_package_names), all_test_compats)
-
-        if !all(is_ok, dep_compats)
-            all_ok = false
-            if !quiet
-                @warn "Issues with test project's [compat]" project=test_project_file
-                report_compat_issues(dep_compats)
-            end
-        end
-    end
-
-    return all_ok
+    test_file = project_file(joinpath(pkg_dir, "test"))
+    isnothing(test_file) && return main_ok
+    main_names = Set(d.name for d in main)
+    test = filter(d -> d.name ∉ main_names, project_compats(test_file))
+    test_ok = report(test, test_file, "Issues with test project's [compat]"; quiet)
+    return main_ok && test_ok
 end
 
 """
@@ -190,20 +150,32 @@ Reports issues and returns whether checks pass.
 check(m::Module; kwargs...) = check(pkgdir(m); kwargs...)
 
 """
+    package_root(path)
+
+Directory of the nearest project file with a `uuid` (that is, a package) at or above `path`.
+"""
+function package_root(path::AbstractString)
+    dir = isdir(path) ? abspath(path) : dirname(abspath(path))
+    while true
+        f = project_file(dir)
+        !isnothing(f) && haskey(TOML.parsefile(f), "uuid") && return dir
+        parent = dirname(dir)
+        parent == dir && error("No package Project.toml (with uuid) found at or above $path")
+        dir = parent
+    end
+end
+
+"""
     @check(args...)
 
 Check [compat] entries for current package.
 Checks both main Project.toml and test/Project.toml (if present).
 For test dependencies, only recommends compats for packages not in main Project.toml.
 Reports issues and returns whether checks pass.
-Can be called from the package itself, or from its tests.
+Can be called from any file within the package, including its tests.
 """
 macro check(args...)
-    file = String(__source__.file)
-    dir = dirname(file)
-    if basename(dir) == "test"
-        dir = dirname(dir)
-    end
+    dir = package_root(String(__source__.file))
     :(check($dir; $(esc.(args)...)))
 end
 

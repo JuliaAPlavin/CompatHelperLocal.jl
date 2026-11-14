@@ -1,130 +1,194 @@
 using Test
 import Pkg
+import TOML
 import CompatHelperLocal as CHL
 
-@time CHL.@check()
+# CompatHelperLocal itself only depends on stdlibs, so this is deterministic
+@test CHL.@check()
 
-@testset begin
-    @test CHL.CompatStates.generate_new_compat(v"1.2.3"; include_patch=true) == "1.2.3"
-    @test CHL.CompatStates.generate_new_compat(v"0.0.3"; include_patch=true) == "0.0.3"
-    @test CHL.CompatStates.generate_new_compat(v"0.1.3"; include_patch=true) == "0.1.3"
-    @test CHL.CompatStates.generate_new_compat(v"1.2.3+5"; include_patch=true) == "1.2.3"
-    @test CHL.CompatStates.generate_new_compat(v"1.2.3"; include_patch=false) == "1.2"
-    @test CHL.CompatStates.generate_new_compat(v"0.1.3"; include_patch=false) == "0.1"
-    @test CHL.CompatStates.generate_new_compat(v"1.2.3+5"; include_patch=false) == "1.2"
+function temp_project(toml)
+    dir = mktempdir()
+    write(joinpath(dir, "Project.toml"), toml)
+    return dir
+end
+entry(entries, name) = only(filter(d -> d.name == name, entries))
 
-    projfile = "./test_package_dir/Project.toml"
-    dep_compats = CHL.gather_compats(projfile)
-    
-    compat_dict = CHL.generate_compat_dict(dep_compats)
-    # check that our values can replace existing compat - e.g., types match
-    let
-        proj = Pkg.Types.read_project(projfile)
-        for (k, v) in pairs(compat_dict)
-            Pkg.Operations.set_compat(proj, k, v)
-        end
+const projfile = "./test_package_dir/Project.toml"
+
+@testset "project_compats" begin
+    compats = CHL.project_compats(projfile)
+    @test map(c -> c.name, compats) == ["CSV", "DataFrames", "Dates", "Downloads", "OrderedCollections", "Scratch", "YYYPackageYYY", "xxxPackageXXX", "julia"]
+
+    scratch = entry(compats, "Scratch")
+    @test scratch.kind == :package
+    @test CHL.status(scratch) == :ok
+    @test scratch.compat == "0.1, 0.2, 1"
+    @test CHL.suggested_compat(scratch) == "0.1, 0.2, 1"
+
+    for name in ["xxxPackageXXX", "YYYPackageYYY"]
+        c = entry(compats, name)
+        @test c.kind == :package
+        @test isnothing(c.latest)
+        @test CHL.status(c) == :notfound
+    end
+    @test CHL.suggested_compat(entry(compats, "xxxPackageXXX")) == "1.0"
+    @test isnothing(CHL.suggested_compat(entry(compats, "YYYPackageYYY")))
+
+    for name in ["Dates", "Downloads"]
+        c = entry(compats, name)
+        @test c.kind == :stdlib
+        @test isnothing(c.latest)
+        @test CHL.status(c) == :missing
+        @test CHL.suggested_compat(c) == "1"
     end
 
-    compat_block = CHL.generate_compat_block(dep_compats)
-    @test occursin(r"""\[compat\]
-CSV = "[\d., ]+"
-DataFrames = "[\d., ]+"
-Dates = "[\d., ]+"
-Downloads = "[\d., ]+"
-OrderedCollections = "[\d., ]+"
-Scratch = "[\d., ]+"
-xxxPackageXXX = "[\d., ]+"
-julia = "[\d., ]+"
-""", compat_block)
+    csv = entry(compats, "CSV")
+    @test CHL.status(csv) == :missing
+    @test csv.latest isa VersionNumber
+    @test CHL.suggested_compat(csv) == string(csv.latest)
+    @test occursin(r"^\d+\.\d+\.\d+$", CHL.suggested_compat(csv))
 
-    # Test gather_compats function
-    @testset "gather_compats" begin
-        compats = CHL.gather_compats(projfile)
-        
-        # Test that all expected packages are found
-        compat_names = map(c -> c.name, compats)
-        expected_names = ["CSV", "DataFrames", "Dates", "Downloads", "OrderedCollections", "Scratch", "xxxPackageXXX", "YYYPackageYYY", "julia"]
-        @test issetequal(compat_names, expected_names)
-        
-        # Test specific compat states
-        scratch_compat = compats[findfirst(c -> c.name == "Scratch", compats)]
-        @test scratch_compat isa CHL.CompatStates.Uptodate
-        @test scratch_compat.compat.str == "0.1, 0.2, 1"
-        
-        xxx_compat = compats[findfirst(c -> c.name == "xxxPackageXXX", compats)]
-        @test xxx_compat isa CHL.CompatStates.PackageNotFound  # fake package not in registries
-        
-        yyy_compat = compats[findfirst(c -> c.name == "YYYPackageYYY", compats)]
-        @test yyy_compat isa CHL.CompatStates.PackageNotFound  # fake package not in registries
-        
-        dates_compat = compats[findfirst(c -> c.name == "Dates", compats)]
-        @test dates_compat isa CHL.CompatStates.Missing  # stdlib with no compat
-        @test dates_compat.is_stdlib == true
-        @test dates_compat.versions == [CHL.JULIA_VERSION_SUGGESTED]
+    julia = entry(compats, "julia")
+    @test julia.kind == :julia
+    @test CHL.status(julia) == :missing
+    @test CHL.suggested_compat(julia) == CHL.JULIA_COMPAT_SUGGESTED == "1.10"
+end
 
-        downloads_compat = compats[findfirst(c -> c.name == "Downloads", compats)]
-        @test downloads_compat isa CHL.CompatStates.Missing  # stdlib with no compat
-        @test downloads_compat.is_stdlib == true
-        @test downloads_compat.versions == [CHL.JULIA_VERSION_SUGGESTED]
-        
-        csv_compat = compats[findfirst(c -> c.name == "CSV", compats)]
-        @test csv_compat isa CHL.CompatStates.Missing  # no compat, so missing
-        
-        julia_compat = compats[findfirst(c -> c.name == "julia", compats)]
-        @test julia_compat isa CHL.CompatStates.Missing  # julia compat missing
-        @test julia_compat.versions == [CHL.JULIA_VERSION_SUGGESTED]
-
-        # Test that versions are populated for all packages except PackageNotFound
-        for c in compats
-            if c isa CHL.CompatStates.PackageNotFound
-                # PackageNotFound doesn't have versions field
-                @test !hasfield(typeof(c), :versions)
-            else
-                @test hasfield(typeof(c), :versions)
-                @test !isempty(c.versions)
-            end
-        end
+@testset "compat_block" begin
+    compats = CHL.project_compats(projfile)
+    block = CHL.compat_block(compats)
+    @test occursin(r"""^\[compat\]
+CSV = "\d+\.\d+\.\d+"
+DataFrames = "\d+\.\d+\.\d+"
+Dates = "1"
+Downloads = "1"
+OrderedCollections = "\d+\.\d+\.\d+"
+Scratch = "0.1, 0.2, 1"
+xxxPackageXXX = "1.0"
+julia = "1.10"
+$""", block)
+    # suggested values are valid [compat] specs
+    @test all(values(TOML.parse(block)["compat"])) do v
+        Pkg.Versions.semver_spec(v) isa Pkg.Versions.VersionSpec
     end
-    
-    # Test generate_compat_issues function
-    @testset "generate_compat_issues" begin
-        compats = CHL.gather_compats(projfile)
-        issues = CHL.generate_compat_issues(compats)
-        
-        # Find specific issues for packages we know about
-        issue_names = map(((msg, args),) -> args.name, issues)
-        # These packages should have issues (missing compat or not found)
-        # Now includes Dates and Downloads since they're stdlib with missing compat
-        expected_issue_names = ["CSV", "DataFrames", "Dates", "Downloads", "OrderedCollections", "julia", "xxxPackageXXX", "YYYPackageYYY"]
-        @test issetequal(issue_names, expected_issue_names)
-        
-        # Check message types
-        messages = map(first, issues)
-        @test any(msg -> msg == "package in [deps] but not found in registries", messages)  # xxxPackageXXX
-        @test any(msg -> msg == "[compat] missing", messages)  # YYYPackageYYY and others
-        
-        # Test specific message and args content
-        xxx_issue = filter(((msg, args),) -> args.name == "xxxPackageXXX", issues)
-        @test length(xxx_issue) == 1
-        @test xxx_issue[1][1] == "package in [deps] but not found in registries"
-        @test xxx_issue[1][2] == (name="xxxPackageXXX",)
-        
-        csv_issue = filter(((msg, args),) -> args.name == "CSV", issues)
-        @test length(csv_issue) == 1
-        @test csv_issue[1][1] == "[compat] missing"
-        @test csv_issue[1][2] == (name="CSV",)
-    end
+end
+
+@testset "issues" begin
+    compats = CHL.project_compats(projfile)
+    issues = map(CHL.issue_message, CHL.issues(compats))
+    @test map(((msg, args),) -> args.name, issues) == ["CSV", "DataFrames", "Dates", "Downloads", "OrderedCollections", "julia", "YYYPackageYYY", "xxxPackageXXX"]
+    @test issues[1] == ("[compat] missing", (name="CSV",))
+    @test issues[end] == ("package in [deps] but not found in registries", (name="xxxPackageXXX",))
+end
+
+@testset "outdated" begin
+    dir = temp_project("""
+    name = "X"
+    uuid = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    [deps]
+    Scratch = "6c6a2e73-6563-6170-7368-637461726353"
+    [compat]
+    Scratch = "0.1, 0.2"
+    julia = "1.10"
+    """)
+    scratch = entry(CHL.project_compats(joinpath(dir, "Project.toml")), "Scratch")
+    @test CHL.status(scratch) == :outdated
+    @test scratch.latest >= v"1.0.3"
+    @test CHL.suggested_compat(scratch) == "0.1, 0.2, $(scratch.latest)"
+    @test CHL.issue_message(scratch) == ("[compat] outdated", (name="Scratch", compat="0.1, 0.2", latest=scratch.latest))
+    @test !CHL.check(dir; quiet=true)
+end
+
+@testset "julia and stdlibs: any existing compat is ok" begin
+    dir = temp_project("""
+    name = "X"
+    uuid = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    [deps]
+    Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+    [compat]
+    Dates = "1.11"
+    julia = "1.11"
+    """)
+    compats = CHL.project_compats(joinpath(dir, "Project.toml"))
+    @test all(c -> CHL.status(c) == :ok, compats)
+    @test CHL.compat_block(compats) == "[compat]\nDates = \"1.11\"\njulia = \"1.11\"\n"
+    @test CHL.check(dir)
+end
+
+@testset "stdlibs with non-1.x versions" begin
+    dir = temp_project("""
+    name = "X"
+    uuid = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    [deps]
+    LibCURL = "b27032c2-a3e7-50c8-80cd-2d36dbcbfd21"
+    OpenBLAS_jll = "4536629a-c528-5b80-bd46-f80d51c5b363"
+    SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+    [compat]
+    julia = "1.10"
+    """)
+    compats = CHL.project_compats(joinpath(dir, "Project.toml"))
+    @test all(c -> c.kind == :stdlib, filter(c -> c.name != "julia", compats))
+    @test CHL.suggested_compat(entry(compats, "SHA")) == "0.7, 1"
+    @test CHL.suggested_compat(entry(compats, "LibCURL")) == "0.6, 1"
+    jll = entry(compats, "OpenBLAS_jll")
+    @test CHL.status(jll) == :missing
+    @test isnothing(CHL.suggested_compat(jll))
+    @test CHL.compat_block(compats) == "[compat]\nLibCURL = \"0.6, 1\"\nSHA = \"0.7, 1\"\njulia = \"1.10\"\n"
+end
+
+@testset "registry lookup" begin
+    # JSExpr v1.0.1 is yanked
+    jsexpr = CHL.latest_registered_version(Base.UUID("97c1335a-c9c5-57fe-bc5d-ec35cebe8660"))
+    @test jsexpr isa VersionNumber
+    @test jsexpr != v"1.0.1"
+    # lookup is by UUID: registered name, unregistered UUID
+    dir = temp_project("""
+    name = "X"
+    uuid = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    [deps]
+    CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00a"
+    libsodium_jll = "a9144af2-ca23-56d9-984f-0d03f7b5ccf8"
+    [weakdeps]
+    Scratch = "6c6a2e73-6563-6170-7368-637461726353"
+    """)
+    compats = CHL.project_compats(joinpath(dir, "Project.toml"))
+    @test CHL.status(entry(compats, "CSV")) == :notfound
+    # weakdeps are included
+    @test CHL.status(entry(compats, "Scratch")) == :missing
+    # build number is dropped from suggestions
+    sodium = entry(compats, "libsodium_jll")
+    @test !isempty(sodium.latest.build)
+    @test CHL.suggested_compat(sodium) == string(Base.thispatch(sodium.latest))
+end
+
+@testset "package_root and @check location" begin
+    root = abspath("test_package_dir")
+    @test CHL.package_root(joinpath(root, "test", "runtests.jl")) == root
+    @test CHL.package_root(joinpath(root, "test", "nested", "deeper", "file.jl")) == root
+    @test CHL.package_root(joinpath(root, "Project.toml")) == root
+    @test CHL.package_root(root) == root
+    @test_throws ErrorException CHL.package_root(joinpath(mktempdir(), "file.jl"))
+
+    # macro called from a nested test file
+    pkgdir = joinpath(mktempdir(), "Pkg")
+    cp(root, pkgdir)
+    mkpath(joinpath(pkgdir, "test", "nested"))
+    file = joinpath(pkgdir, "test", "nested", "file.jl")
+    write(file, "CHL.@check(quiet=true)")
+    @test include(file) == false
+    write(file, "@macroexpand CHL.@check(quiet=true)")
+    @test realpath(only(filter(a -> a isa String, include(file).args))) == realpath(pkgdir)
 end
 
 # Test with a package that has both main and test Project.toml
 @testset "main + test filtering integration" begin
     test_logger = Test.TestLogger()
 
-    # Run check with logger, suppressing stdout/stderr
     result = Test.with_logger(test_logger) do
-        CHL.check("./test_package_dir/")
+        redirect_stdout(devnull) do
+            CHL.check("./test_package_dir/")
+        end
     end
-
     @test !result
 
     logs = test_logger.logs
@@ -161,4 +225,9 @@ end
     # Even packages in both should be filtered
     @test "DataFrames" ∉ test_package_names
     @test "Dates" ∉ test_package_names
+
+    # quiet: no output at all
+    quiet_logger = Test.TestLogger()
+    @test !Test.with_logger(() -> CHL.check("./test_package_dir/"; quiet=true), quiet_logger)
+    @test isempty(quiet_logger.logs)
 end
