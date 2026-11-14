@@ -9,6 +9,7 @@ Helps keep `[compat]` entries in your `Project.toml` up to date. Reports when a 
 - **Local-first**: No GitHub integration needed, runs directly in your development environment
 - **Root & test support**: Checks both main and test `Project.toml` files automatically, avoids duplicate suggestions
 - **One-line integration**: Just add `@check()` to your test suite, no extra setup required
+- **Never fails your tests**: only reports issues, so new releases of dependencies don't break your CI
 
 ## Usage
 
@@ -56,21 +57,25 @@ CHL.@check()
 ```
 
 ```
-┌ Warning: Project has issues with [compat]
-│   project = "./test/test_package_dir/Project.toml"
-└ @ CompatHelperLocal ~/.julia/dev/CompatHelperLocal/src/CompatHelperLocal.jl:141
+┌ Warning: Issues with project's [compat]
+│   project = "./TestPackage/Project.toml"
+└ @ CompatHelperLocal ~/.julia/packages/CompatHelperLocal/src/CompatHelperLocal.jl:105
 ┌ Info: [compat] missing
 └   name = "CSV"
 ┌ Info: [compat] missing
 └   name = "DataFrames"
+┌ Info: [compat] missing
+└   name = "Dates"
+┌ Info: [compat] missing
+└   name = "Downloads"
 ┌ Info: [compat] missing
 └   name = "OrderedCollections"
 ┌ Info: [compat] missing
 └   name = "julia"
 ┌ Info: [compat] outdated
 │   name = "Scratch"
-│   compat = (val = VersionSpec("0.1-0.2"), str = "0.1, 0.2")
-└   latest = v"1.0.3"
+│   compat = "0.1, 0.2"
+└   latest = v"1.3.0"
 ┌ Info: package in [deps] but not found in registries
 └   name = "YYYPackageYYY"
 ┌ Info: package in [deps] but not found in registries
@@ -78,10 +83,12 @@ CHL.@check()
 
 Suggested content:
 [compat]
-CSV = "0.8"
-DataFrames = "0.22"
-OrderedCollections = "1.4"
-Scratch = "0.1, 0.2, 1.0"
+CSV = "1.3.0"
+DataFrames = "1.8.3"
+Dates = "1"
+Downloads = "1"
+OrderedCollections = "2.0.3"
+Scratch = "0.1, 0.2, 1.3.0"
 xxxPackageXXX = "1.0"
-julia = "1.6"
+julia = "1.10"
 ```
