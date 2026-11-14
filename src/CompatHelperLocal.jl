@@ -69,10 +69,10 @@ function status(d::DepCompat)
     return :ok
 end
 
-new_compat(d::DepCompat) =
-    d.kind == :julia ? JULIA_COMPAT_SUGGESTED :
-    d.kind == :stdlib ? (endswith(d.name, "_jll") ? nothing : get(STDLIB_COMPAT_SUGGESTED, d.name, "1")) :
-    string(Base.thispatch(d.latest))
+new_compat(d::DepCompat) = new_compat(Val(d.kind), d)
+new_compat(::Val{:julia}, d) = JULIA_COMPAT_SUGGESTED
+new_compat(::Val{:stdlib}, d) = endswith(d.name, "_jll") ? nothing : get(STDLIB_COMPAT_SUGGESTED, d.name, "1")
+new_compat(::Val{:package}, d) = string(Base.thispatch(d.latest))
 
 """
     suggested_compat(d::DepCompat) -> Union{String, Nothing}
@@ -95,15 +95,18 @@ const ISSUE_ORDER = (:missing, :outdated, :notfound)
 issues(entries) = sort(filter(d -> status(d) != :ok, entries), by=d -> (findfirst(==(status(d)), ISSUE_ORDER), d.name))
 
 function compat_block(entries)
-    lines = ["$(d.name) = \"$c\"" for d in entries for c in (suggested_compat(d),) if !isnothing(c)]
+    lines = map(filter(d -> !isnothing(suggested_compat(d)), entries)) do d
+        "$(d.name) = \"$(suggested_compat(d))\""
+    end
     return join(["[compat]"; lines], "\n") * "\n"
 end
 
 function report(entries, project_file, title; quiet)
-    isempty(issues(entries)) && return true
+    ds = issues(entries)
+    isempty(ds) && return true
     quiet && return false
     @warn title project=project_file
-    for d in issues(entries)
+    for d in ds
         msg, args = issue_message(d)
         @info msg args...
     end
@@ -119,7 +122,7 @@ end
 
 Check [compat] entries for package in `pkg_dir`.
 Checks both main Project.toml and test/Project.toml (if present).
-For test dependencies, only recommends compats for packages not in main Project.toml.
+For test dependencies, only recommends compats for packages not in main Project.toml (nor the package itself).
 Reports issues and returns whether checks pass.
 """
 function check(pkg_dir::AbstractString; quiet=false)
@@ -133,7 +136,8 @@ function check(pkg_dir::AbstractString; quiet=false)
 
     test_file = project_file(joinpath(pkg_dir, "test"))
     isnothing(test_file) && return main_ok
-    main_names = Set(d.name for d in main)
+    # the package itself can be a test dependency, e.g. via [sources]
+    main_names = Set([map(d -> d.name, main); get(TOML.parsefile(main_file), "name", nothing)])
     test = filter(d -> d.name ∉ main_names, project_compats(test_file))
     test_ok = report(test, test_file, "Issues with test project's [compat]"; quiet)
     return main_ok && test_ok

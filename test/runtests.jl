@@ -137,10 +137,10 @@ end
 end
 
 @testset "registry lookup" begin
-    # JSExpr v1.0.1 is yanked
+    # JSExpr v1.0.0 and v1.0.1 are yanked
     jsexpr = CHL.latest_registered_version(Base.UUID("97c1335a-c9c5-57fe-bc5d-ec35cebe8660"))
     @test jsexpr isa VersionNumber
-    @test jsexpr != v"1.0.1"
+    @test jsexpr < v"1"
     # lookup is by UUID: registered name, unregistered UUID
     dir = temp_project("""
     name = "X"
@@ -230,4 +230,50 @@ end
     quiet_logger = Test.TestLogger()
     @test !Test.with_logger(() -> CHL.check("./test_package_dir/"; quiet=true), quiet_logger)
     @test isempty(quiet_logger.logs)
+end
+
+function captured_stdout(f)
+    path, io = mktemp()
+    result = redirect_stdout(f, io)
+    close(io)
+    return result, read(path, String)
+end
+
+@testset "check: return value and stdout" begin
+    pkg = temp_project("""
+    name = "X"
+    uuid = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    [deps]
+    Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+    [compat]
+    Dates = "1"
+    julia = "1.10"
+    """)
+    @test captured_stdout(() -> CHL.check(pkg)) == (true, "")
+
+    # main ok, test project has issues
+    mkpath(joinpath(pkg, "test"))
+    write(joinpath(pkg, "test", "Project.toml"), """
+    [deps]
+    Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+    """)
+    result, out = Test.with_logger(Test.TestLogger()) do
+        captured_stdout(() -> CHL.check(pkg))
+    end
+    @test !result
+    @test out == "\nSuggested content:\n[compat]\nTest = \"1\"\n\n\n"
+    @test captured_stdout(() -> CHL.check(pkg; quiet=true)) == (false, "")
+
+    # the package itself as a test dependency (e.g. via [sources]) is not checked
+    write(joinpath(pkg, "test", "Project.toml"), """
+    [deps]
+    X = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+    [sources]
+    X = {path = ".."}
+    [compat]
+    Test = "1"
+    """)
+    @test captured_stdout(() -> CHL.check(pkg)) == (true, "")
 end
