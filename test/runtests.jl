@@ -136,6 +136,24 @@ end
     @test CHL.compat_block(compats) == "[compat]\nLibCURL = \"0.6, 1\"\nSHA = \"0.7, 1\"\njulia = \"1.10\"\n"
 end
 
+@testset "LTS stdlibs" begin
+    # Statistics is a stdlib in Julia 1.10, a regular package in newer versions
+    dir = temp_project("""
+    name = "X"
+    uuid = "fde2a2d7-f0f0-4afe-ab6c-a8c3d7349667"
+    [deps]
+    Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+    """)
+    stats = entry(CHL.project_compats(joinpath(dir, "Project.toml")), "Statistics")
+    @test stats.kind == :stdlib
+    @test CHL.status(stats) == :missing
+    @test CHL.suggested_compat(stats) == "1"
+
+    if VERSION.major == 1 && VERSION.minor == parse(Int, split(CHL.JULIA_COMPAT_SUGGESTED, ".")[2])
+        @test CHL.LTS_STDLIBS == Set(keys(Pkg.Types.stdlibs()))
+    end
+end
+
 @testset "registry lookup" begin
     # JSExpr v1.0.0 and v1.0.1 are yanked
     jsexpr = CHL.latest_registered_version(Base.UUID("97c1335a-c9c5-57fe-bc5d-ec35cebe8660"))
