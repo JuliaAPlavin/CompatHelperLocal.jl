@@ -9,7 +9,8 @@ const JULIA_COMPAT_SUGGESTED = "1.10"
 # _jll stdlibs get no suggestion at all
 const STDLIB_COMPAT_SUGGESTED = Dict("SHA" => "0.7, 1", "LibCURL" => "0.6, 1")
 # stdlibs in Julia LTS: treated as stdlibs even on newer Julia versions where they became regular packages (e.g. Statistics)
-# update together with JULIA_COMPAT_SUGGESTED: keys of Pkg.Types.stdlibs() on Julia LTS
+# update together with JULIA_COMPAT_SUGGESTED: union of keys of Pkg.Types.stdlibs() over all Julia LTS releases
+# (e.g. MbedTLS_jll until Julia 1.10.14; OpenSSL_jll and Zstd_jll from Julia 1.10.15)
 const LTS_STDLIBS = Set([
     UUID("0dad84c5-d112-42e6-8d28-ef12dabb789f"),  # ArgTools
     UUID("56f22d72-fd6d-98f1-02f0-08ddc0907c33"),  # Artifacts
@@ -44,6 +45,7 @@ const LTS_STDLIBS = Set([
     UUID("ca575930-c2e3-43a9-ace4-1e988b2c1908"),  # NetworkOptions
     UUID("4536629a-c528-5b80-bd46-f80d51c5b363"),  # OpenBLAS_jll
     UUID("05823500-19ac-5b8b-9628-191a04bc5112"),  # OpenLibm_jll
+    UUID("458c3c95-2e84-50aa-8efc-19380b2a3a95"),  # OpenSSL_jll
     UUID("efcefdf7-47ab-520b-bdef-62a2eaa19f15"),  # PCRE2_jll
     UUID("44cfe95a-1eb2-52ea-b672-e2afdf69b78f"),  # Pkg
     UUID("de0858da-6303-5e67-8744-51eddeeeb8d7"),  # Printf
@@ -64,6 +66,7 @@ const LTS_STDLIBS = Set([
     UUID("cf7118a7-6976-5b1a-9a39-7adc72f591a4"),  # UUIDs
     UUID("4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"),  # Unicode
     UUID("83775a58-1f1d-513f-b197-d71354ab007a"),  # Zlib_jll
+    UUID("3161d3a3-bdf6-5164-811a-617609db77b4"),  # Zstd_jll
     UUID("05ff407c-b0c1-5878-9df8-858cc2e60c36"),  # dSFMT_jll
     UUID("8f36deef-c2a5-5394-99ed-8e07531fb29a"),  # libLLVM_jll
     UUID("8e850b90-86db-534c-a0d3-1478176c7d93"),  # libblastrampoline_jll
