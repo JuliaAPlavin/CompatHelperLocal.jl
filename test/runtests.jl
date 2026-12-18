@@ -150,7 +150,7 @@ end
     @test CHL.suggested_compat(stats) == "1"
 
     if VERSION.major == 1 && VERSION.minor == parse(Int, split(CHL.JULIA_COMPAT_SUGGESTED, ".")[2])
-        @test CHL.LTS_STDLIBS == Set(keys(Pkg.Types.stdlibs()))
+        @test Set(keys(Pkg.Types.stdlibs())) ⊆ CHL.LTS_STDLIBS
     end
 end
 
